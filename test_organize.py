@@ -5,6 +5,8 @@ import organize
 
 def test_safe_name():
     assert organize.safe_name('Week 3: Linked Lists / "Intro"?') == "week-3-linked-lists-intro"
+    assert organize.safe_name("Lab 02 – Taxes, Pay") == "lab-02-taxes-pay"
+    assert organize.safe_name("Kể chuyện gia đình") == "kể-chuyện-gia-đình"
     assert organize.safe_name("...") == "untitled"
     assert len(organize.safe_name("a" * 200)) == 60
 
@@ -13,6 +15,18 @@ def test_unique(tmp_path):
     (tmp_path / "x.pdf").write_text("")
     taken = {tmp_path / "x-2.pdf"}
     assert organize.unique(tmp_path / "x.pdf", taken) == tmp_path / "x-3.pdf"
+
+
+def test_skips_projects_and_hidden(tmp_path):
+    (tmp_path / "Lab2" / "src").mkdir(parents=True)
+    (tmp_path / "Lab2" / ".project").write_text("")
+    (tmp_path / "Lab2" / "src" / "Main.java").write_text("")
+    (tmp_path / ".metadata" / "plugins").mkdir(parents=True)
+    (tmp_path / ".metadata" / "plugins" / "log.txt").write_text("")
+    (tmp_path / "notes.txt").write_text("")
+    skipped = []
+    assert organize.find_files(tmp_path, tmp_path / "Uni", skipped) == [tmp_path / "notes.txt"]
+    assert skipped == [(tmp_path / "Lab2", "code project, left as-is")]
 
 
 def test_plan_apply_undo(tmp_path):

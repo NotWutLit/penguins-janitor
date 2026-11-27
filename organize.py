@@ -1,6 +1,7 @@
 """Rename and sort uni files into <dest>/<course>/<category>/<title>.<ext> using a local Ollama model."""
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -16,6 +17,7 @@ IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 TEXT_EXT = {".txt", ".md", ".py", ".java", ".c", ".cpp", ".h", ".js", ".ts", ".html", ".css",
             ".ipynb", ".sql", ".r", ".m", ".csv", ".json", ".tex"}
 MAX_CHARS = 3000
+PROJECT_MARKERS = {".git", ".project", "package.json", "pom.xml", "build.gradle", "pyproject.toml", ".sln"}
 
 
 def extract(path):
@@ -38,7 +40,8 @@ def extract(path):
 
 def classify(path, text, image, courses, model):
     import ollama
-    course_enum = courses + ["Unsorted"]
+    # courses.txt lines look like "CSCI 2610 Discrete Mathematics | logic, proofs, sets"
+    course_enum = [c.split("|")[0].strip() for c in courses] + ["Personal", "Unsorted"]
     schema = {
         "type": "object",
         "properties": {
@@ -49,10 +52,16 @@ def classify(path, text, image, courses, model):
         "required": ["course", "category", "title"],
     }
     prompt = (
-        "You organise a university student's files. Pick the course this file belongs to "
-        f"from: {course_enum} (use Unsorted if unsure), a category from {CATEGORIES}, and a short "
-        "descriptive title (3-8 words, e.g. 'week 3 linked lists lecture'). Do not include the "
-        f"course code or file extension in the title.\nOriginal filename: {path.name}\n"
+        "You organise a university student's files.\n"
+        "Courses (name | topics it covers):\n" + "\n".join(f"- {c}" for c in courses) + "\n"
+        "- Personal | anything that is not coursework: photos of people/places/hobbies, resume, "
+        "degree audits, course plans, registration, admin\n"
+        "- Unsorted | coursework you cannot match to a course\n"
+        "Pick the course by the file's subject matter and its folder path (a folder named after a "
+        "course code is a strong hint). Pick a category from " + str(CATEGORIES) + "; use Code only "
+        "for source-code files, not for PDFs describing a lab. Give a short descriptive title "
+        "(3-8 words, e.g. 'week 3 linked lists lecture') without the course code or extension.\n"
+        f"File path: {path}\n"
         + (f"Content:\n{text}" if text else "The file content is the attached image.")
     )
     msg = {"role": "user", "content": prompt}
@@ -63,8 +72,9 @@ def classify(path, text, image, courses, model):
 
 
 def safe_name(s, limit=60):
-    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", s).strip().lower()
-    s = re.sub(r"\s+", "-", s).strip(".-")[:limit].rstrip(".-")
+    # \w keeps letters of any language; everything else (punctuation, Windows-illegal chars) becomes "-"
+    s = re.sub(r"[^\w.]+", "-", s.lower())
+    s = re.sub(r"-*\.-*", ".", s).strip(".-_")[:limit].rstrip(".-_")
     return s or "untitled"
 
 
@@ -77,10 +87,24 @@ def unique(target, taken):
     return candidate
 
 
+def find_files(source, dest, skipped):
+    """Files to organise. Hidden folders are ignored; code projects are left whole, since moving
+    single files out of an Eclipse project or git repo breaks it."""
+    files = []
+    for root, dirs, names in os.walk(source):
+        root = Path(root)
+        if root != source and PROJECT_MARKERS & set(dirs + names):
+            skipped.append((root, "code project, left as-is"))
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (root / d).is_relative_to(dest))
+        files += [root / n for n in sorted(names) if not n.startswith(".")]
+    return files
+
+
 def plan(source, dest, courses, model):
     moves, skipped, taken = [], [], set()
-    files = [p for p in sorted(source.rglob("*")) if p.is_file()
-             and not p.is_relative_to(dest) and not p.name.startswith(".")]
+    files = find_files(source, dest, skipped)
     for i, p in enumerate(files, 1):
         try:
             text, image = extract(p)
@@ -139,6 +163,8 @@ def undo(log=LOG):
 
 
 def main():
+    # non-English filenames (e.g. Vietnamese) crash print() on Windows when output is piped/redirected
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("source", nargs="?", type=Path, help="folder with messy files")
     ap.add_argument("--dest", type=Path, help="organised root folder, e.g. D:\\Uni")
