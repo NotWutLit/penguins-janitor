@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -42,7 +43,23 @@ def extract(path):
                 return text[:MAX_CHARS], None
             # scanned PDF: let the vision model read page 1
             return "", doc[0].get_pixmap(dpi=100).tobytes("png")
+    if ext in (".docx", ".pptx"):
+        return office_text(path)[:MAX_CHARS], None
     return None, None
+
+
+def office_text(path):
+    """Text of a .docx/.pptx: both are zips of XML, so no extra library is needed."""
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        if path.suffix.lower() == ".docx":
+            parts = ["word/document.xml"]
+        else:  # slides in order: slide1, slide2, ... slide10
+            parts = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+                           key=lambda n: int(re.search(r"\d+", n).group()))
+        xml = " ".join(z.read(n).decode("utf-8", "replace") for n in parts)
+    xml = re.sub(r"</w:p>|</a:p>", "\n", xml)  # paragraph ends -> newlines
+    return re.sub(r"[ \t]+", " ", re.sub(r"<[^>]+>", "", xml)).strip()
 
 
 def classify(path, text, image, courses, model):
@@ -107,7 +124,8 @@ def filename_category(name):
 
 def safe_name(s, limit=60):
     # \w keeps letters of any language; everything else (punctuation, Windows-illegal chars) becomes "-"
-    s = re.sub(r"[^\w.]+", "-", s.lower())
+    # NFC first: the model can return accents as separate combining marks, which \w doesn't match
+    s = re.sub(r"[^\w.]+", "-", unicodedata.normalize("NFC", s).lower())
     s = re.sub(r"-*\.-*", ".", s).strip(".-_")[:limit].rstrip(".-_")
     return s or "untitled"
 

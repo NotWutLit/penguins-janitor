@@ -7,6 +7,8 @@ def test_safe_name():
     assert organize.safe_name('Week 3: Linked Lists / "Intro"?') == "week-3-linked-lists-intro"
     assert organize.safe_name("Lab 02 – Taxes, Pay") == "lab-02-taxes-pay"
     assert organize.safe_name("Kể chuyện gia đình") == "kể-chuyện-gia-đình"
+    import unicodedata
+    assert organize.safe_name(unicodedata.normalize("NFD", "Bà nội kể chuyện")) == "bà-nội-kể-chuyện"
     assert organize.safe_name("...") == "untitled"
     assert len(organize.safe_name("a" * 200)) == 60
 
@@ -17,6 +19,19 @@ def test_filename_category():
              "week03_exercises.pdf": "Assignments", "Midterm review.pdf": "Exams",
              "collaboration notes.pdf": None, "asdf.pdf": None}
     assert {n: organize.filename_category(n) for n in cases} == cases
+
+
+def test_office_text(tmp_path):
+    import zipfile
+    doc = tmp_path / "a.docx"
+    with zipfile.ZipFile(doc, "w") as z:
+        z.writestr("word/document.xml", "<w:body><w:p><w:r><w:t>Lab 04</w:t></w:r></w:p><w:p><w:t>Worksheet</w:t></w:p></w:body>")
+    assert organize.extract(doc) == ("Lab 04\nWorksheet", None)
+    deck = tmp_path / "b.pptx"
+    with zipfile.ZipFile(deck, "w") as z:
+        z.writestr("ppt/slides/slide10.xml", "<a:p><a:t>ten</a:t></a:p>")
+        z.writestr("ppt/slides/slide2.xml", "<a:p><a:t>two</a:t></a:p>")
+    assert organize.extract(deck)[0].split() == ["two", "ten"]
 
 
 def test_unique(tmp_path):
