@@ -65,6 +65,8 @@ git tag v1.0.0 && git push origin v1.0.0
 
 ## Related projects
 
-Ideas borrowed (no code copied) from
-[tidybot](https://github.com/mondaychen/tidybot) (duplicates, content cache, skipping secret files) and
-[Local-File-Organizer](https://github.com/QiuYannnn/Local-File-Organizer) (spreadsheet support).
+- [tidybot](https://github.com/mondaychen/tidybot) (Apache-2.0): the password/key filename rules are ported
+  from its `src/sensitive.ts`. Also its ideas: duplicates by content, answer cache, Windows hidden files,
+  UTF-16/Windows-1252 text, never overwriting on move.
+- [Local-File-Organizer](https://github.com/QiuYannnn/Local-File-Organizer) (MIT): spreadsheet support, short names.
+- [ai-renamer](https://github.com/ozgrozer/ai-renamer) (GPL-3.0): read for comparison only; no code used.

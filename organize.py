@@ -36,8 +36,14 @@ TEXT_EXT = CODE_EXT | {".txt", ".md", ".csv", ".json", ".tex"}
 MAX_CHARS = 3000
 SUPPORTED_EXT = IMAGE_EXT | TEXT_EXT | {".pdf", ".docx", ".pptx", ".xlsx"}
 PROJECT_MARKERS = {".git", ".project", "package.json", "pom.xml", "build.gradle", "pyproject.toml", ".sln"}
-# never show the AI (or the cache) files that look like keys or passwords
-SECRET_NAME = re.compile(r"(?i)(^id_(rsa|ed25519|ecdsa)|\.(pem|key|pfx|p12|kdbx)$|password|recovery.?code|secret)")
+# never show the AI (or the cache) files that look like keys or passwords. Filename rules ported from
+# tidybot's src/sensitive.ts (Apache-2.0, github.com/mondaychen/tidybot)
+SECRET_NAME = re.compile(
+    r"(?i)\.(pem|key|p12|pfx|kdbx|keystore|jks|ovpn|gpg|asc|ppk|env)$|recovery[-_ ]?(codes?|key)|backup[-_ ]?codes?"
+    r"|emergency[-_ ]?kit|secret|password|passwd|credential|private[-_ ]?key|\bid_(rsa|dsa|ecdsa|ed25519)\b"
+    r"|(seed|recovery|secret)[-_ ]?phrase|mnemonic|wallet[-_ ]?backup|\b(2fa|mfa|otp|totp)\b|two[-_ ]?factor"
+    r"|api[-_ ]?keys?\b|access[-_ ]?keys?\b|(^|[._-])env$|^\.?env([._-]|$)")
+OS_JUNK = {"desktop.ini", "thumbs.db"}  # Windows folder metadata: moving it breaks the folder's view
 
 
 def extract(path):
@@ -46,7 +52,7 @@ def extract(path):
     if ext in IMAGE_EXT:
         return "", path.read_bytes()
     if ext in TEXT_EXT:
-        return path.read_text(encoding="utf-8", errors="replace")[:MAX_CHARS], None
+        return read_text(path)[:MAX_CHARS], None
     if ext == ".pdf":
         import pymupdf
         with pymupdf.open(path) as doc:
@@ -58,6 +64,19 @@ def extract(path):
     if ext in (".docx", ".pptx", ".xlsx"):
         return office_text(path)[:MAX_CHARS], None
     return None, None
+
+
+def read_text(path):
+    """UTF-8, or UTF-16 with a byte-order mark (Notepad, Excel exports); else Windows-1252 (idea from tidybot)."""
+    data = path.read_bytes()[: MAX_CHARS * 4]
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        if e.start > len(data) - 4:  # only cut mid-character by the size limit
+            return data[: e.start].decode("utf-8-sig")
+        return data.decode("cp1252", errors="replace")
 
 
 def office_text(path):
@@ -73,7 +92,8 @@ def office_text(path):
                            key=lambda n: int(re.search(r"\d+", n).group()))
         xml = " ".join(z.read(n).decode("utf-8", "replace") for n in parts)
     xml = re.sub(r"</w:p>|</a:p>|</si>", "\n", xml)  # paragraph / cell ends -> newlines
-    return re.sub(r"[ \t]+", " ", re.sub(r"<[^>]+>", "", xml)).strip()
+    import html
+    return re.sub(r"[ \t]+", " ", html.unescape(re.sub(r"<[^>]+>", "", xml))).strip()  # &amp; -> &
 
 
 def classify(path, text, image, courses, model):
@@ -141,8 +161,10 @@ def safe_name(s, limit=60):
     # \w keeps letters of any language; everything else (punctuation, Windows-illegal chars) becomes "-"
     # NFC first: the model can return accents as separate combining marks, which \w doesn't match
     s = re.sub(r"[^\w.]+", "-", unicodedata.normalize("NFC", s).lower())
-    s = re.sub(r"-*\.-*", ".", s).strip(".-_")[:limit].rstrip(".-_")
-    return s or "untitled"
+    s = re.sub(r"-*\.-*", ".", s).strip(".-_")
+    if len(s) > limit:  # cut at a word break, not mid-word ("...-with-hono")
+        s = s[: limit + 1].rsplit("-", 1)[0] if "-" in s[: limit + 1] else s[:limit]
+    return s.rstrip(".-_") or "untitled"
 
 
 def unique(target, taken):
@@ -164,9 +186,19 @@ def find_files(source, dest, skipped):
             skipped.append((root, "code project, left as-is"))
             dirs[:] = []
             continue
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (root / d).is_relative_to(dest))
-        files += [root / n for n in sorted(names) if not n.startswith(".")]
+        dirs[:] = sorted(d for d in dirs if not hidden(root / d) and not (root / d).is_relative_to(dest))
+        files += [root / n for n in sorted(names) if not hidden(root / n) and n.lower() not in OS_JUNK]
     return files
+
+
+def hidden(path):
+    """Dot-files, plus what Windows Explorer hides (hidden or system attribute; idea from tidybot)."""
+    if path.name.startswith("."):
+        return True
+    try:
+        return bool(os.stat(path, follow_symlinks=False).st_file_attributes & 0x6)  # HIDDEN | SYSTEM
+    except (AttributeError, OSError):
+        return False  # not Windows, or unreadable
 
 
 def load_courses():
@@ -252,6 +284,8 @@ def apply(moves, log=LOG):
     with open(log, "a", encoding="utf-8") as f:
         for src, dst in moves:
             dst.parent.mkdir(parents=True, exist_ok=True)
+            # a file may have appeared there since the scan; shutil.move would silently replace it
+            dst = unique(dst, set())
             shutil.move(src, dst)
             f.write(json.dumps({"run": run, "src": str(src), "dst": str(dst)}) + "\n")
             f.flush()  # log each move as it happens so a crash mid-run is still undoable
@@ -301,7 +335,8 @@ def main():
     a = ap.parse_args()
 
     if a.undo:
-        return undo()
+        undo()  # its (restored, problems) return is for the window, not an exit code
+        return
     if not a.source or not a.dest:
         ap.error("source and --dest are required (or use --undo)")
     if not a.source.is_dir():

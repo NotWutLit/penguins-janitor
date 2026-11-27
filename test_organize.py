@@ -89,3 +89,27 @@ def test_duplicates_secrets_and_cache(tmp_path):
         assert ai.call_count == 1  # second scan answered from the cache
         organize.plan(src, tmp_path / "Uni", ["C", "D"], "m", lambda *a: None, cache)
         assert ai.call_count == 2  # course list changed: ask again
+
+
+def test_read_text_encodings(tmp_path):
+    for enc, data in [("utf-16", "Bài tập 1".encode("utf-16")), ("cp1252", "café résumé".encode("cp1252"))]:
+        f = tmp_path / f"{enc}.txt"
+        f.write_bytes(data)
+        assert organize.read_text(f) == ("Bài tập 1" if enc == "utf-16" else "café résumé")
+
+
+def test_names_cut_at_word_break_and_secrets():
+    assert organize.safe_name("four year plan cs bs ai emphasis math bs general math with honors", 40) == "four-year-plan-cs-bs-ai-emphasis-math-bs"
+    assert [n for n in ["passwords.txt", "id_rsa", "server.pem", "2fa backup codes.txt", "Lab05.pdf", "tokens lecture.pdf"]
+            if organize.SECRET_NAME.search(n)] == ["passwords.txt", "id_rsa", "server.pem", "2fa backup codes.txt"]
+
+
+def test_apply_never_overwrites(tmp_path):
+    src, dst = tmp_path / "a.txt", tmp_path / "out" / "lab.txt"
+    src.write_text("new")
+    dst.parent.mkdir()
+    dst.write_text("already here")  # appeared after the scan
+    organize.apply([(src, dst)], tmp_path / "log.jsonl")
+    assert dst.read_text() == "already here" and (tmp_path / "out" / "lab-2.txt").read_text() == "new"
+    organize.undo(tmp_path / "log.jsonl")
+    assert src.read_text() == "new" and dst.read_text() == "already here"
