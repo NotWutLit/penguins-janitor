@@ -12,6 +12,9 @@ from pathlib import Path
 # packaged .exe: keep courses.txt and the undo log next to the .exe, not in its temp unpack folder
 HERE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 LOG = HERE / "moves.jsonl"
+CACHE_FILE = HERE / "cache.json"  # AI answers by file content, so re-scans skip files already read
+CACHE_VERSION = "1"  # bump when the prompt or post-processing changes, to throw old answers away
+WORKERS = 4  # files sent to Ollama at once; the GPU sits idle between single requests
 COURSES_FILE = HERE / "courses.txt"
 COURSES_TEMPLATE = """# One course per line: "<code> <name> | <topics>". The part before "|" becomes the folder name.
 # Replace these examples with your own courses.
@@ -31,7 +34,10 @@ IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 CODE_EXT = {".py", ".java", ".c", ".cpp", ".h", ".js", ".ts", ".html", ".css", ".ipynb", ".sql", ".r", ".m"}
 TEXT_EXT = CODE_EXT | {".txt", ".md", ".csv", ".json", ".tex"}
 MAX_CHARS = 3000
+SUPPORTED_EXT = IMAGE_EXT | TEXT_EXT | {".pdf", ".docx", ".pptx", ".xlsx"}
 PROJECT_MARKERS = {".git", ".project", "package.json", "pom.xml", "build.gradle", "pyproject.toml", ".sln"}
+# never show the AI (or the cache) files that look like keys or passwords
+SECRET_NAME = re.compile(r"(?i)(^id_(rsa|ed25519|ecdsa)|\.(pem|key|pfx|p12|kdbx)$|password|recovery.?code|secret)")
 
 
 def extract(path):
@@ -49,22 +55,24 @@ def extract(path):
                 return text[:MAX_CHARS], None
             # scanned PDF: let the vision model read page 1
             return "", doc[0].get_pixmap(dpi=100).tobytes("png")
-    if ext in (".docx", ".pptx"):
+    if ext in (".docx", ".pptx", ".xlsx"):
         return office_text(path)[:MAX_CHARS], None
     return None, None
 
 
 def office_text(path):
-    """Text of a .docx/.pptx: both are zips of XML, so no extra library is needed."""
+    """Text of a .docx/.pptx/.xlsx: all are zips of XML, so no extra library is needed."""
     import zipfile
     with zipfile.ZipFile(path) as z:
         if path.suffix.lower() == ".docx":
             parts = ["word/document.xml"]
+        elif path.suffix.lower() == ".xlsx":
+            parts = [n for n in ["xl/sharedStrings.xml"] if n in z.namelist()]  # all cell text lives here
         else:  # slides in order: slide1, slide2, ... slide10
             parts = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
                            key=lambda n: int(re.search(r"\d+", n).group()))
         xml = " ".join(z.read(n).decode("utf-8", "replace") for n in parts)
-    xml = re.sub(r"</w:p>|</a:p>", "\n", xml)  # paragraph ends -> newlines
+    xml = re.sub(r"</w:p>|</a:p>|</si>", "\n", xml)  # paragraph / cell ends -> newlines
     return re.sub(r"[ \t]+", " ", re.sub(r"<[^>]+>", "", xml)).strip()
 
 
@@ -172,19 +180,64 @@ def print_progress(i, n, path):
     print(f"[{i}/{n}] reading {path.name} ...", flush=True)
 
 
-def plan(source, dest, courses, model, progress=print_progress):
-    moves, skipped, taken = [], [], set()
-    files = find_files(source, dest, skipped)
-    for i, p in enumerate(files, 1):
+def read_cache(cache):
+    try:
+        return json.loads(cache.read_text(encoding="utf-8")) if cache else {}
+    except (OSError, ValueError):
+        return {}  # missing or corrupt: start fresh
+
+
+def plan(source, dest, courses, model, progress=print_progress, cache=CACHE_FILE):
+    """cache=None reads every file again (tests, accuracy checks)."""
+    import hashlib
+    from concurrent.futures import ThreadPoolExecutor
+    moves, skipped, taken, seen, jobs = [], [], set(), {}, []
+    for p in find_files(source, dest, skipped):
+        if p.suffix.lower() not in SUPPORTED_EXT:
+            skipped.append((p, "unsupported type"))
+            continue
+        if SECRET_NAME.search(p.name):
+            skipped.append((p, "looks like a password or key file, not read"))
+            continue
         try:
-            text, image = extract(p)
-            if text is None:
-                skipped.append((p, "unsupported type"))
-                continue
-            progress(i, len(files), p)
-            info = classify(p, text, image, courses, model)
-        except Exception as e:  # one bad file shouldn't kill the batch
+            with open(p, "rb") as f:
+                digest = hashlib.file_digest(f, "sha256").hexdigest()
+        except OSError as e:
             skipped.append((p, f"error: {e}"))
+            continue
+        if digest in seen:  # identical copy, e.g. "Lab05 (1).pdf": leave it for the user to delete
+            skipped.append((p, f"duplicate of {seen[digest].name}"))
+            continue
+        seen[digest] = p
+        jobs.append((p, digest))
+
+    answers = read_cache(cache)
+    context = hashlib.sha256("\n".join([CACHE_VERSION, model, *courses]).encode()).hexdigest()[:12]
+    done = 0
+
+    def work(job):
+        nonlocal done
+        p, digest = job
+        key = f"{digest}-{context}"
+        try:
+            if key not in answers:
+                text, image = extract(p)
+                answers[key] = classify(p, text, image, courses, model)
+            return answers[key]
+        except Exception as e:  # one bad file shouldn't kill the batch
+            return e
+        finally:
+            done += 1  # shortcut: unlocked counter, only feeds the progress display
+            progress(done, len(jobs), p)
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        results = list(pool.map(work, jobs))  # map keeps file order, so -2/-3 suffixes are stable
+    if cache:
+        cache.write_text(json.dumps(answers), encoding="utf-8")
+
+    for (p, _), info in zip(jobs, results):
+        if isinstance(info, Exception):
+            skipped.append((p, f"error: {info}"))
             continue
         course = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", info["course"]).strip(" .") or "Unsorted"
         target = dest / course / info["category"] / (safe_name(info["title"]) + p.suffix.lower())

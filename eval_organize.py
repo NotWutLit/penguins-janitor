@@ -77,7 +77,7 @@ def main():
         src, dest = Path(tmp) / "messy", Path(tmp) / "Uni"
         for rel, kind, content, *_ in CASES:
             make(src, rel, kind, content)
-        moves, skipped = organize.plan(src, dest, COURSES, a.model)
+        moves, skipped = organize.plan(src, dest, COURSES, a.model, cache=None)
         got = {s.relative_to(src).as_posix(): d.relative_to(dest).parts for s, d in moves}
         course_ok = cat_ok = cat_n = 0
         for rel, _, _, want_course, want_cat in CASES:

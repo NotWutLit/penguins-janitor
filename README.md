@@ -26,14 +26,19 @@ You always see the full list first and untick anything wrong. **Undo** puts ever
    The words after `|` help the AI tell similar courses apart.
 5. Pick your messy folder and where sorted files should go, click **Scan**, check the list, click **Move ticked files**.
 
-Your course list and the undo history are saved next to `CleanFolder.exe`.
+Your course list, the undo history and the cache are saved next to `CleanFolder.exe`.
 
 ## What it handles
 
 - PDFs (including scanned ones), screenshots/photos, Word and PowerPoint files, code and text files.
 - Code projects (folders with `.project`, `.git`, `package.json`…) and hidden folders are left untouched.
-- Other file types (zip, exe, Excel…) are left where they are.
+- Excel files are read too. Other file types (zip, exe…) are left where they are.
+- Identical copies (`Lab05.pdf` and `Lab05 (1).pdf`) are moved once; the extra copy stays put and is listed as a duplicate.
+- Files whose names look like passwords or keys (`passwords.txt`, `*.pem`, `id_rsa`) are never read.
 - Speed: about 1 second per file with an NVIDIA/AMD graphics card, 5–20 seconds on a laptop without one.
+  Scanning the same files again is instant: answers are remembered in `cache.json`.
+- Faster on a graphics card: let Ollama read 4 files at once (about 25% faster in testing).
+  Run `setx OLLAMA_NUM_PARALLEL 4` in a terminal, then quit Ollama from the tray and open it again.
 - Accuracy: around 9 in 10 files land in the right place, so always look over the list before moving.
 
 ## Run from source / command line
@@ -57,3 +62,9 @@ Push a version tag; GitHub builds `CleanFolder.exe` and publishes it:
 ```
 git tag v1.0.0 && git push origin v1.0.0
 ```
+
+## Related projects
+
+Ideas borrowed (no code copied) from
+[tidybot](https://github.com/mondaychen/tidybot) (duplicates, content cache, skipping secret files) and
+[Local-File-Organizer](https://github.com/QiuYannnn/Local-File-Organizer) (spreadsheet support).

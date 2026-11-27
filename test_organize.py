@@ -60,7 +60,7 @@ def test_plan_apply_undo(tmp_path):
     (src / "junk.zip").write_bytes(b"PK")
     fake = {"course": "COMP1511 Programming Fundamentals", "category": "Notes", "title": "Linked Lists"}
     with patch.object(organize, "classify", return_value=fake):
-        moves, skipped = organize.plan(src, dest, ["COMP1511 Programming Fundamentals"], "m")
+        moves, skipped = organize.plan(src, dest, ["COMP1511 Programming Fundamentals"], "m", cache=None)
     folder = dest / "COMP1511 Programming Fundamentals" / "Notes"
     assert sorted(d for _, d in moves) == [folder / "linked-lists-2.txt", folder / "linked-lists.txt"]
     assert [p.name for p, _ in skipped] == ["junk.zip"]
@@ -71,3 +71,21 @@ def test_plan_apply_undo(tmp_path):
     organize.undo(log)
     assert (src / "asdf.txt").read_text() == "linked lists notes"
     assert (src / "qwer.txt").exists() and not folder.exists()
+
+
+def test_duplicates_secrets_and_cache(tmp_path):
+    src, cache = tmp_path / "src", tmp_path / "cache.json"
+    src.mkdir()
+    (src / "Lab05.txt").write_text("lab five")
+    (src / "Lab05 (1).txt").write_text("lab five")  # identical copy
+    (src / "passwords.txt").write_text("hunter2")
+    fake = {"course": "C", "category": "Labs", "title": "Lab 05"}
+    with patch.object(organize, "classify", return_value=fake) as ai:
+        moves, skipped = organize.plan(src, tmp_path / "Uni", ["C"], "m", lambda *a: None, cache)
+        assert ai.call_count == 1
+        assert [p.name for p, _ in moves] == ["Lab05 (1).txt"]  # sorted: first copy kept
+        assert sorted(why.split(" of")[0] for _, why in skipped) == ["duplicate", "looks like a password or key file, not read"]
+        organize.plan(src, tmp_path / "Uni", ["C"], "m", lambda *a: None, cache)
+        assert ai.call_count == 1  # second scan answered from the cache
+        organize.plan(src, tmp_path / "Uni", ["C", "D"], "m", lambda *a: None, cache)
+        assert ai.call_count == 2  # course list changed: ask again

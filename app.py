@@ -161,8 +161,8 @@ class App:
             row = self.tree.insert("", "end", values=(ON, str(s.relative_to(src)), str(d.relative_to(dest))))
             self.moves[row] = (s, d)
         self.progress.configure(value=0)
-        self.status.set(f"{len(moves)} files to move, {len(skipped)} left alone (code projects, unsupported "
-                        "types). Untick anything wrong, then press Move.")
+        self.status.set(f"{len(moves)} files to move, {len(skipped)} left alone (code projects, duplicates, "
+                        "unsupported types). Untick anything wrong, then press Move.")
         self.busy(False)
 
     def toggle(self, event):
