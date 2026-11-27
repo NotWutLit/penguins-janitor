@@ -6,3 +6,4 @@ build/
 dist/
 *.spec
 cache.json
+courses.txt

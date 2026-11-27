@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 LOG = HERE / "moves.jsonl"
 CACHE_FILE = HERE / "cache.json"  # AI answers by file content, so re-scans skip files already read
-CACHE_VERSION = "1"  # bump when the prompt or post-processing changes, to throw old answers away
+CACHE_VERSION = "2"  # bump when the prompt or post-processing changes, to throw old answers away
 WORKERS = 4  # files sent to Ollama at once; the GPU sits idle between single requests
 COURSES_FILE = HERE / "courses.txt"
 COURSES_TEMPLATE = """# One course per line: "<code> <name> | <topics>". The part before "|" becomes the folder name.
@@ -33,6 +33,10 @@ CATEGORY_RULES = [  # first match wins; (?<![a-z]) stops "lab" matching "collabo
     ("Labs", "lab"),
     ("Assignments", "hw|homework|project|quiz|exercise|assignment|worksheet"),
 ]
+# personal admin papers the AI keeps filing under a course: checked on the name and the top of the file
+PERSONAL_NAME = re.compile(r"(?i)r[eé]sum[eé]|\bcv\b|transcript|degree.?audit|what.?if|(four|4).?year.?plan|registration")
+PERSONAL_HEAD = re.compile(r"(?i)student id|degree ?works|what-if audit|unofficial transcript|(four|4)-year plan")
+CONTACT_HEAD = re.compile(r"\S+@\S+\.\w+.{0,60}?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}", re.S)  # resume: email + phone on top
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 CODE_EXT = {".py", ".java", ".c", ".cpp", ".h", ".js", ".ts", ".html", ".css", ".ipynb", ".sql", ".r", ".m"}
 TEXT_EXT = CODE_EXT | {".txt", ".md", ".csv", ".json", ".tex"}
@@ -139,6 +143,8 @@ def classify(path, text, image, courses, model):
     resp = ollama.chat(model=model, messages=[msg], format=schema, options={"temperature": 0})
     info = json.loads(resp.message.content)
     ext = path.suffix.lower()
+    if personal_paper(path, text):
+        info["is_coursework"], info["sure"] = False, True  # sure: sorted examples may not override this
     if not info["is_coursework"]:
         info["course"], info["category"] = "Personal", "Photos" if ext in IMAGE_EXT else "Documents"
     elif ext in CODE_EXT:
@@ -149,6 +155,12 @@ def classify(path, text, image, courses, model):
     if info["title"].lower().endswith(ext):
         info["title"] = info["title"][: -len(ext)]  # avoid "converter.java.java"
     return info
+
+
+def personal_paper(path, text):
+    """Degree audits, transcripts, plans, resumes: personal even though they're full of course names."""
+    head = (text or "")[:400]
+    return bool(PERSONAL_NAME.search(path.name) or PERSONAL_HEAD.search(head) or CONTACT_HEAD.search(head[:200]))
 
 
 def filename_category(name):
@@ -215,6 +227,37 @@ def print_progress(i, n, path):
     print(f"[{i}/{n}] reading {path.name} ...", flush=True)
 
 
+def ensure_ollama(wait=20):
+    """True once Ollama answers. If it's installed but its server isn't running (the tray app can be
+    open without it), start the server instead of telling the user to install it again."""
+    import ollama
+    import subprocess
+    try:
+        ollama.list()
+        return True
+    except Exception:
+        pass
+    exe = shutil.which("ollama") or next((p for p in [Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Ollama/ollama.exe",
+                                                       Path("/Applications/Ollama.app/Contents/Resources/ollama")] if p.is_file()), None)
+    if not exe:
+        return False
+    subprocess.Popen([str(exe), "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    for _ in range(wait * 2):
+        time.sleep(0.5)
+        try:
+            ollama.list()
+            return True
+        except Exception:
+            pass
+    return False
+
+
+def folder_name(s):
+    """Course/category text -> safe folder name: Windows-illegal characters removed, case kept."""
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", s).strip(" .") or "Unsorted"
+
+
 def file_digest(path):
     import hashlib
     with open(path, "rb") as f:
@@ -233,12 +276,13 @@ def embed(path, text):
 
 def sorted_examples(dest, answers):
     """(vector, course, category) for files already in <dest>/<course>/<category>/. Files the user sorted,
-    or moved to the right folder by hand, teach the program where similar files go."""
+    or moved to the right folder by hand, teach the program where similar files go. None if the
+    embedding model isn't installed."""
     try:
         import ollama
         ollama.show(EMBED_MODEL)
     except Exception:
-        return []  # embedding model not installed: the AI decides alone
+        return None  # the AI decides alone
     examples = []
     for p in dest.glob("*/*/*") if dest.is_dir() else []:
         if not p.is_file() or p.suffix.lower() not in SUPPORTED_EXT - IMAGE_EXT or p.parent.parent.name == "Unsorted":
@@ -303,18 +347,13 @@ def plan(source, dest, courses, model, progress=print_progress, cache=CACHE_FILE
         p, digest = job
         key, ekey = f"{digest}-{context}", f"emb-{EMBED_MODEL}-{digest}"
         try:
-            if key not in answers or (examples and ekey not in answers):
+            if key not in answers or (examples is not None and ekey not in answers):
                 text, image = extract(p)
                 if key not in answers:
                     answers[key] = classify(p, text, image, courses, model)
-                if examples and ekey not in answers:
+                if examples is not None and ekey not in answers:
                     answers[ekey] = embed(p, text)
-            info = dict(answers[key])  # copy: the cached AI answer stays as the AI gave it
-            hit = examples and answers.get(ekey) and nearest_course(answers[ekey], examples)
-            if hit and hit[0] != info["course"]:
-                info["course"] = hit[0]
-                info["category"] = "Code" if p.suffix.lower() in CODE_EXT else filename_category(p.name) or hit[1]
-            return info
+            return dict(answers[key])  # copy: the cached AI answer stays as the AI gave it
         except Exception as e:  # one bad file shouldn't kill the batch
             return e
         finally:
@@ -326,12 +365,29 @@ def plan(source, dest, courses, model, progress=print_progress, cache=CACHE_FILE
     if cache:
         cache.write_text(json.dumps(answers), encoding="utf-8")
 
+    if examples is not None:
+        # the other new files count as examples too, labelled with the AI's answers: one odd slide out of a
+        # set of 12 follows the other 11. shortcut: pure-Python O(n²), slow past ~1000 files; use numpy then
+        vecs = [answers.get(f"emb-{EMBED_MODEL}-{d}") if isinstance(info, dict) else None
+                for (_, d), info in zip(jobs, results)]
+        peers = [(v, folder_name(info["course"]), info["category"]) if v and info["course"] != "Unsorted" else None
+                 for v, info in zip(vecs, results)]
+        for i, ((p, _), info) in enumerate(zip(jobs, results)):
+            if not vecs[i] or info.get("sure"):
+                continue
+            pool = examples + [e for j, e in enumerate(peers) if e and j != i]
+            if not any(c == folder_name(info["course"]) for _, c, _ in pool):
+                continue  # the AI's course has no other files, so the vote could never pick it: trust the AI
+            hit = nearest_course(vecs[i], pool)
+            if hit and hit[0] != folder_name(info["course"]):
+                info["course"] = hit[0]
+                info["category"] = "Code" if p.suffix.lower() in CODE_EXT else filename_category(p.name) or hit[1]
+
     for (p, _), info in zip(jobs, results):
         if isinstance(info, Exception):
             skipped.append((p, f"error: {info}"))
             continue
-        course = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", info["course"]).strip(" .") or "Unsorted"
-        target = dest / course / info["category"] / (safe_name(info["title"]) + p.suffix.lower())
+        target = dest / folder_name(info["course"]) / info["category"] / (safe_name(info["title"]) + p.suffix.lower())
         target = unique(target, taken)
         taken.add(target)
         moves.append((p, target))
@@ -400,6 +456,8 @@ def main():
         ap.error("source and --dest are required (or use --undo)")
     if not a.source.is_dir():
         ap.error(f"not a folder: {a.source}")
+    if not ensure_ollama():
+        sys.exit("Ollama is not installed or won't start. Get it from https://ollama.com/download")
     courses = load_courses()
     if not courses:
         print(f"Warning: no courses in {COURSES_FILE}; everything will go to Unsorted.")

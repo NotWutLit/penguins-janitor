@@ -1,5 +1,8 @@
 """Desktop window for organize.py: pick folders, scan, review, apply, undo."""
 import os
+import queue
+import subprocess
+import sys
 import threading
 import tkinter as tk
 import webbrowser
@@ -15,6 +18,8 @@ class App:
     def __init__(self, root):
         self.root = root
         self.moves = {}  # tree row id -> (src, dst)
+        self.dest_root = None  # destination folder of the shown scan
+        self.queue = queue.SimpleQueue()  # work handed from background threads to the Tk thread
         root.title("Clean Folder — sort your uni files")
         root.geometry("1000x600")
         root.minsize(700, 400)
@@ -52,6 +57,7 @@ class App:
         scroll.pack(side="right", fill="y")
         self.tree.bind("<Button-1>", self.toggle)
         self.tree.bind("<space>", self.toggle)
+        self.tree.bind("<Double-1>", self.edit_row)
 
         bottom = ttk.Frame(root, padding=10)
         bottom.pack(fill="x")
@@ -61,6 +67,7 @@ class App:
         ttk.Label(bottom, textvariable=self.status).pack(side="left")
 
         self.busy(True)
+        self.drain()
         self.background(self.check_model)
 
     # --- helpers ---------------------------------------------------------------
@@ -68,7 +75,14 @@ class App:
         threading.Thread(target=fn, daemon=True).start()
 
     def ui(self, fn, *args, **kw):
-        self.root.after(0, lambda: fn(*args, **kw))  # Tk is not thread-safe: hand work back to the main thread
+        self.queue.put(lambda: fn(*args, **kw))  # Tk is not thread-safe: only the Tk thread touches widgets
+
+    def drain(self):
+        try:
+            while not self.queue.empty():
+                self.queue.get()()
+        finally:
+            self.root.after(50, self.drain)
 
     def busy(self, on):
         for name, b in self.buttons.items():
@@ -84,18 +98,21 @@ class App:
 
     def edit_courses(self):
         organize.load_courses()  # creates the file from the template if missing
-        os.startfile(organize.COURSES_FILE)
+        if sys.platform == "win32":
+            os.startfile(organize.COURSES_FILE)
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(organize.COURSES_FILE)])
         messagebox.showinfo("Your courses", "Write one course per line, save the file, then press Scan.\n\n"
                             "Example:\nCSCI 1301 Intro to Programming | Java, loops, arrays")
 
     # --- model setup -----------------------------------------------------------
     def check_model(self):
         import ollama
-        try:
-            names = {m.model for m in ollama.list().models}
-        except Exception:
+        self.say("Starting the AI…")
+        if not organize.ensure_ollama():
             self.ui(self.no_ollama)
             return
+        names = {m.model for m in ollama.list().models}
         missing = [m for m in (organize.MODEL, organize.EMBED_MODEL) if m not in names and m + ":latest" not in names]
         if missing:
             self.ui(self.offer_download, missing)
@@ -160,18 +177,57 @@ class App:
         self.ui(self.show, moves, skipped, src, dest)
 
     def show(self, moves, skipped, src, dest):
+        self.dest_root = dest
         for s, d in moves:
             row = self.tree.insert("", "end", values=(ON, str(s.relative_to(src)), str(d.relative_to(dest))))
             self.moves[row] = (s, d)
         self.progress.configure(value=0)
         self.status.set(f"{len(moves)} files to move, {len(skipped)} left alone (code projects, duplicates, "
-                        "unsupported types). Untick anything wrong, then press Move.")
+                        "unsupported types). Double-click a row to change where it goes, untick to skip it.")
         self.busy(False)
 
     def toggle(self, event):
-        row = self.tree.identify_row(event.y) if event.type == tk.EventType.ButtonPress else self.tree.focus()
+        if event.type == tk.EventType.ButtonPress:
+            if self.tree.identify_column(event.x) != "#1":
+                return  # only the tick box toggles; double-click elsewhere edits
+            row = self.tree.identify_row(event.y)
+        else:
+            row = self.tree.focus()
         if row in self.moves:
             self.tree.set(row, "ok", OFF if self.tree.set(row, "ok") == ON else ON)
+
+    def edit_row(self, event):
+        row = self.tree.identify_row(event.y)
+        if row not in self.moves or self.tree.identify_column(event.x) == "#1":
+            return
+        src, dst = self.moves[row]
+        course, category = (tk.StringVar(value=part) for part in dst.relative_to(self.dest_root).parts[:2])
+        win = tk.Toplevel(self.root)
+        win.title("Change where it goes")
+        win.transient(self.root)
+        win.grab_set()
+        ttk.Label(win, text=src.name).grid(row=0, column=0, columnspan=2, padx=10, pady=(10, 6), sticky="w")
+        courses = [c.split("|")[0].strip() for c in organize.load_courses()] + ["Personal", "Unsorted"]
+        categories = organize.CATEGORIES + ["Code", "Photos", "Documents"]
+        for r, (label, var, values) in enumerate([("Course:", course, courses), ("Category:", category, categories)], 1):
+            ttk.Label(win, text=label).grid(row=r, column=0, padx=10, sticky="w")
+            box = ttk.Combobox(win, textvariable=var, values=values, width=45)
+            box.grid(row=r, column=1, padx=10, pady=2)
+            if r == 1:
+                box.focus_set()  # so Enter saves straight away
+
+        def save():
+            taken = {d for other, (_, d) in self.moves.items() if other != row}
+            new = organize.unique(self.dest_root / organize.folder_name(course.get())
+                                  / organize.folder_name(category.get()) / dst.name, taken)
+            self.moves[row] = (src, new)
+            self.tree.set(row, "to", str(new.relative_to(self.dest_root)))
+            self.tree.set(row, "ok", ON)
+            win.destroy()
+
+        ttk.Button(win, text="OK", command=save).grid(row=3, column=1, sticky="e", padx=10, pady=10)
+        win.bind("<Return>", lambda e: save())
+        win.bind("<Escape>", lambda e: win.destroy())
 
     def apply(self):
         chosen = [m for row, m in self.moves.items() if self.tree.set(row, "ok") == ON]

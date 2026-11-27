@@ -1,6 +1,15 @@
 from pathlib import Path
 from unittest.mock import patch
+import pytest
+
 import organize
+
+
+@pytest.fixture(autouse=True)
+def no_embedding_model():
+    """Tests never call the real Ollama; tests that need sorted examples patch this themselves."""
+    with patch.object(organize, "sorted_examples", return_value=None):
+        yield
 
 
 def test_safe_name():
@@ -129,8 +138,20 @@ def test_sorted_files_override_ai(tmp_path):
     src.mkdir()
     (src / "tweets.txt").write_text("smoke 40.49 -105.01 its raining ash")
     ai = {"is_coursework": False, "course": "Personal", "category": "Documents", "title": "fire report"}
-    examples = [([1.0, 0.0], "CSCI 1301", "Labs")] * 3
+    examples = [([1.0, 0.0], "CSCI 1301", "Labs")] * 3 + [([0.0, 1.0], "Personal", "Documents")]
     with patch.object(organize, "classify", return_value=ai), patch.object(organize, "sorted_examples", return_value=examples), \
             patch.object(organize, "embed", return_value=[1.0, 0.0]):
         moves, _ = organize.plan(src, tmp_path / "Uni", ["CSCI 1301"], "m", lambda *a: None, None)
     assert moves[0][1] == tmp_path / "Uni" / "CSCI 1301" / "Labs" / "fire-report.txt"
+
+
+def test_personal_papers():
+    p = organize.personal_paper
+    assert p(Path("cs.pdf"), "UNIVERSITY OF GEORGIA Student Name Doe Student ID 811 Degree BS Audit")
+    assert p(Path("Jane Doe - Resume.pdf"), "anything")
+    assert p(Path("x.pdf"), "Jane Doe\njane@uga.edu • (706) 555-1234\nEDUCATION")
+    assert p(Path("plan.md"), "# 4-year plan: CS BS")
+    syllabus = "CSCI 1301 Syllabus Fall 2026\nInstructor: Dr. X\nOffice hours MWF\n" + "x " * 100 + "x@uga.edu (706) 555-1234"
+    assert not p(Path("1301-26f.pdf"), syllabus)  # contact details further down: still coursework
+    assert not p(Path("Lab02.pdf"), "Lab 02 computing taxes and pay")
+    assert organize.folder_name('CSCI 1301: "Intro"?') == "CSCI 1301 Intro" and organize.folder_name(" . ") == "Unsorted"
