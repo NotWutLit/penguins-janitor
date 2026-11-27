@@ -9,9 +9,15 @@ import time
 import unicodedata
 from pathlib import Path
 
-HERE = Path(__file__).parent
+# packaged .exe: keep courses.txt and the undo log next to the .exe, not in its temp unpack folder
+HERE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 LOG = HERE / "moves.jsonl"
 COURSES_FILE = HERE / "courses.txt"
+COURSES_TEMPLATE = """# One course per line: "<code> <name> | <topics>". The part before "|" becomes the folder name.
+# Replace these examples with your own courses.
+CSCI 1301 Intro to Computing and Programming | Java basics, loops, arrays, classes
+ENGL 1101 English Composition I | essays, rhetoric, argument
+"""
 MODEL = "gemma3:4b"  # use "gemma3:1b" on <8 GB RAM machines (text only, no screenshots)
 CATEGORIES = ["Syllabus", "Lectures", "Labs", "Assignments", "Exams", "Readings", "Notes", "Other"]
 CATEGORY_RULES = [  # first match wins; (?<![a-z]) stops "lab" matching "collaboration"
@@ -107,7 +113,8 @@ def classify(path, text, image, courses, model):
     elif ext in CODE_EXT:
         info["category"] = "Code"  # decided by file type: the model kept calling lab PDFs "Code"
     else:
-        info["category"] = filename_category(path.name) or info["category"]
+        # junk names like "x.pdf" carry no hint, but the model's title often says "midterm" or "quiz"
+        info["category"] = filename_category(path.name) or filename_category(info["title"]) or info["category"]
     if info["title"].lower().endswith(ext):
         info["title"] = info["title"][: -len(ext)]  # avoid "converter.java.java"
     return info
@@ -154,7 +161,18 @@ def find_files(source, dest, skipped):
     return files
 
 
-def plan(source, dest, courses, model):
+def load_courses():
+    if not COURSES_FILE.exists():
+        COURSES_FILE.write_text(COURSES_TEMPLATE, encoding="utf-8")
+    return [l.strip() for l in COURSES_FILE.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.startswith("#")]
+
+
+def print_progress(i, n, path):
+    print(f"[{i}/{n}] reading {path.name} ...", flush=True)
+
+
+def plan(source, dest, courses, model, progress=print_progress):
     moves, skipped, taken = [], [], set()
     files = find_files(source, dest, skipped)
     for i, p in enumerate(files, 1):
@@ -163,7 +181,7 @@ def plan(source, dest, courses, model):
             if text is None:
                 skipped.append((p, "unsupported type"))
                 continue
-            print(f"[{i}/{len(files)}] reading {p.name} ...", flush=True)
+            progress(i, len(files), p)
             info = classify(p, text, image, courses, model)
         except Exception as e:  # one bad file shouldn't kill the batch
             skipped.append((p, f"error: {e}"))
@@ -189,29 +207,34 @@ def apply(moves, log=LOG):
 def undo(log=LOG):
     if not log.exists():
         print("Nothing to undo.")
-        return
+        return 0, 0
     entries = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines() if l.strip()]
     if not entries:
         print("Nothing to undo.")
-        return
+        return 0, 0
     last = entries[-1]["run"]
+    restored = problems = 0
     for e in reversed([e for e in entries if e["run"] == last]):
         src, dst = Path(e["src"]), Path(e["dst"])
         if src.exists():
             print(f"skip (original path occupied): {src}")
+            problems += 1
             continue
         if not dst.exists():
             print(f"skip (file no longer at {dst})")
+            problems += 1
             continue
         src.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(dst, src)
+        restored += 1
         try:
             dst.parent.rmdir()  # tidy empty category folder; fails harmlessly if not empty
             dst.parent.parent.rmdir()
         except OSError:
             pass
     log.write_text("".join(json.dumps(e) + "\n" for e in entries if e["run"] != last), encoding="utf-8")
-    print("Undone.")
+    print(f"Undone: {restored} files moved back" + (f", {problems} skipped." if problems else "."))
+    return restored, problems
 
 
 def main():
@@ -230,8 +253,7 @@ def main():
         ap.error("source and --dest are required (or use --undo)")
     if not a.source.is_dir():
         ap.error(f"not a folder: {a.source}")
-    courses = [l.strip() for l in COURSES_FILE.read_text(encoding="utf-8").splitlines()
-               if l.strip() and not l.startswith("#")] if COURSES_FILE.exists() else []
+    courses = load_courses()
     if not courses:
         print(f"Warning: no courses in {COURSES_FILE}; everything will go to Unsorted.")
 
