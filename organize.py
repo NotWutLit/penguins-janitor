@@ -12,10 +12,10 @@ HERE = Path(__file__).parent
 LOG = HERE / "moves.jsonl"
 COURSES_FILE = HERE / "courses.txt"
 MODEL = "gemma3:4b"  # use "gemma3:1b" on <8 GB RAM machines (text only, no screenshots)
-CATEGORIES = ["Lectures", "Tutorials", "Assignments", "Readings", "Notes", "Exams", "Code", "Other"]
+CATEGORIES = ["Syllabus", "Lectures", "Labs", "Assignments", "Exams", "Readings", "Notes", "Other"]
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
-TEXT_EXT = {".txt", ".md", ".py", ".java", ".c", ".cpp", ".h", ".js", ".ts", ".html", ".css",
-            ".ipynb", ".sql", ".r", ".m", ".csv", ".json", ".tex"}
+CODE_EXT = {".py", ".java", ".c", ".cpp", ".h", ".js", ".ts", ".html", ".css", ".ipynb", ".sql", ".r", ".m"}
+TEXT_EXT = CODE_EXT | {".txt", ".md", ".csv", ".json", ".tex"}
 MAX_CHARS = 3000
 PROJECT_MARKERS = {".git", ".project", "package.json", "pom.xml", "build.gradle", "pyproject.toml", ".sln"}
 
@@ -41,26 +41,32 @@ def extract(path):
 def classify(path, text, image, courses, model):
     import ollama
     # courses.txt lines look like "CSCI 2610 Discrete Mathematics | logic, proofs, sets"
-    course_enum = [c.split("|")[0].strip() for c in courses] + ["Personal", "Unsorted"]
+    course_enum = [c.split("|")[0].strip() for c in courses] + ["Unsorted"]
+    # is_coursework comes first so the model decides it before being pulled toward a course
     schema = {
         "type": "object",
         "properties": {
+            "is_coursework": {"type": "boolean"},
             "course": {"type": "string", "enum": course_enum},
             "category": {"type": "string", "enum": CATEGORIES},
             "title": {"type": "string"},
         },
-        "required": ["course", "category", "title"],
+        "required": ["is_coursework", "course", "category", "title"],
     }
     prompt = (
         "You organise a university student's files.\n"
+        "First decide is_coursework. It is false for anything that is not class material: photos of "
+        "people, places, sports, trips or hobbies, selfies, drawings, resumes, degree audits, "
+        "academic plans, registration, personal projects.\n"
         "Courses (name | topics it covers):\n" + "\n".join(f"- {c}" for c in courses) + "\n"
-        "- Personal | anything that is not coursework: photos of people/places/hobbies, resume, "
-        "degree audits, course plans, registration, admin\n"
         "- Unsorted | coursework you cannot match to a course\n"
         "Pick the course by the file's subject matter and its folder path (a folder named after a "
-        "course code is a strong hint). Pick a category from " + str(CATEGORIES) + "; use Code only "
-        "for source-code files, not for PDFs describing a lab. Give a short descriptive title "
-        "(3-8 words, e.g. 'week 3 linked lists lecture') without the course code or extension.\n"
+        "course code is a strong hint). Category: Syllabus for a course syllabus; Lectures for "
+        "lecture slides; Labs for lab instructions; Assignments for homework, projects, quizzes and "
+        "problem sets; Readings for textbooks and guides.\n"
+        "Title: 3-8 words describing the file. Keep numbers from the original name such as lab, "
+        "week, project, homework or section numbers (e.g. 'lab 02 computing taxes and pay', "
+        "'section 1.3 propositional equivalences'). No course code, no extension.\n"
         f"File path: {path}\n"
         + (f"Content:\n{text}" if text else "The file content is the attached image.")
     )
@@ -68,7 +74,13 @@ def classify(path, text, image, courses, model):
     if image:
         msg["images"] = [image]
     resp = ollama.chat(model=model, messages=[msg], format=schema, options={"temperature": 0})
-    return json.loads(resp.message.content)
+    info = json.loads(resp.message.content)
+    ext = path.suffix.lower()
+    if not info["is_coursework"]:
+        info["course"], info["category"] = "Personal", "Photos" if ext in IMAGE_EXT else "Documents"
+    elif ext in CODE_EXT:
+        info["category"] = "Code"  # decided by file type: the model kept calling lab PDFs "Code"
+    return info
 
 
 def safe_name(s, limit=60):
