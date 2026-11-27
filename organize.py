@@ -13,6 +13,13 @@ LOG = HERE / "moves.jsonl"
 COURSES_FILE = HERE / "courses.txt"
 MODEL = "gemma3:4b"  # use "gemma3:1b" on <8 GB RAM machines (text only, no screenshots)
 CATEGORIES = ["Syllabus", "Lectures", "Labs", "Assignments", "Exams", "Readings", "Notes", "Other"]
+CATEGORY_RULES = [  # first match wins; (?<![a-z]) stops "lab" matching "collaboration"
+    ("Syllabus", "syllabus"),
+    ("Lectures", "slides?|lecture"),
+    ("Exams", "exam(?!ple)|midterm|final"),
+    ("Labs", "lab"),
+    ("Assignments", "hw|homework|project|quiz|exercise|assignment|worksheet"),
+]
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 CODE_EXT = {".py", ".java", ".c", ".cpp", ".h", ".js", ".ts", ".html", ".css", ".ipynb", ".sql", ".r", ".m"}
 TEXT_EXT = CODE_EXT | {".txt", ".md", ".csv", ".json", ".tex"}
@@ -57,16 +64,18 @@ def classify(path, text, image, courses, model):
         "You organise a university student's files.\n"
         "First decide is_coursework. It is false for anything that is not class material: photos of "
         "people, places, sports, trips or hobbies, selfies, drawings, resumes, degree audits, "
-        "academic plans, registration, personal projects.\n"
+        "academic plans, registration, personal projects. Textbooks and writing guides are "
+        "coursework.\n"
         "Courses (name | topics it covers):\n" + "\n".join(f"- {c}" for c in courses) + "\n"
         "- Unsorted | coursework you cannot match to a course\n"
         "Pick the course by the file's subject matter and its folder path (a folder named after a "
         "course code is a strong hint). Category: Syllabus for a course syllabus; Lectures for "
-        "lecture slides; Labs for lab instructions; Assignments for homework, projects, quizzes and "
-        "problem sets; Readings for textbooks and guides.\n"
-        "Title: 3-8 words describing the file. Keep numbers from the original name such as lab, "
-        "week, project, homework or section numbers (e.g. 'lab 02 computing taxes and pay', "
-        "'section 1.3 propositional equivalences'). No course code, no extension.\n"
+        "slides (any file with 'slides' in its name); Labs for lab instructions; Assignments for "
+        "homework, projects, quizzes and problem sets; Readings for textbooks and guides.\n"
+        "Title: a few words saying what this specific file is about, taken from its own content. "
+        "If the original filename has a lab, week, project, homework or section number, start the "
+        "title with it. Never add numbers that are not in the original filename. No course code, "
+        "no extension.\n"
         f"File path: {path}\n"
         + (f"Content:\n{text}" if text else "The file content is the attached image.")
     )
@@ -80,7 +89,20 @@ def classify(path, text, image, courses, model):
         info["course"], info["category"] = "Personal", "Photos" if ext in IMAGE_EXT else "Documents"
     elif ext in CODE_EXT:
         info["category"] = "Code"  # decided by file type: the model kept calling lab PDFs "Code"
+    else:
+        info["category"] = filename_category(path.name) or info["category"]
+    if info["title"].lower().endswith(ext):
+        info["title"] = info["title"][: -len(ext)]  # avoid "converter.java.java"
     return info
+
+
+def filename_category(name):
+    """Category from obvious words in the filename; the model is unreliable at these."""
+    name = name.lower()
+    for category, pattern in CATEGORY_RULES:
+        if re.search(r"(?<![a-z])(" + pattern + ")", name):
+            return category
+    return None
 
 
 def safe_name(s, limit=60):

@@ -11,6 +11,14 @@ def test_safe_name():
     assert len(organize.safe_name("a" * 200)) == 60
 
 
+def test_filename_category():
+    cases = {"Section 1.2 Slides.pdf": "Lectures", "PBIO1210 syllabus DRAFT.pdf": "Syllabus",
+             "Lab04Examples.txt": "Labs", "Hw1.pdf": "Assignments", "homework_template.tex": "Assignments",
+             "week03_exercises.pdf": "Assignments", "Midterm review.pdf": "Exams",
+             "collaboration notes.pdf": None, "asdf.pdf": None}
+    assert {n: organize.filename_category(n) for n in cases} == cases
+
+
 def test_unique(tmp_path):
     (tmp_path / "x.pdf").write_text("")
     taken = {tmp_path / "x-2.pdf"}
