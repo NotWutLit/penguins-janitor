@@ -113,3 +113,24 @@ def test_apply_never_overwrites(tmp_path):
     assert dst.read_text() == "already here" and (tmp_path / "out" / "lab-2.txt").read_text() == "new"
     organize.undo(tmp_path / "log.jsonl")
     assert src.read_text() == "new" and dst.read_text() == "already here"
+
+
+def test_nearest_course():
+    lab, logic = [1.0, 0.0], [0.0, 1.0]
+    ex = [(lab, "CSCI 1301", "Labs")] * 3 + [(logic, "CSCI 2610", "Lectures")] * 2
+    assert organize.nearest_course([0.95, 0.31], ex) == ("CSCI 1301", "Labs")
+    assert organize.nearest_course([0.6, 0.8], ex) is None  # closest 3 disagree
+    assert organize.nearest_course([0.5, 0.5], ex[:3]) is None  # all agree but not similar enough (0.5 < 0.7)
+    assert organize.nearest_course([1.0, 0.0], ex[:2]) is None  # too few examples
+
+
+def test_sorted_files_override_ai(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "tweets.txt").write_text("smoke 40.49 -105.01 its raining ash")
+    ai = {"is_coursework": False, "course": "Personal", "category": "Documents", "title": "fire report"}
+    examples = [([1.0, 0.0], "CSCI 1301", "Labs")] * 3
+    with patch.object(organize, "classify", return_value=ai), patch.object(organize, "sorted_examples", return_value=examples), \
+            patch.object(organize, "embed", return_value=[1.0, 0.0]):
+        moves, _ = organize.plan(src, tmp_path / "Uni", ["CSCI 1301"], "m", lambda *a: None, None)
+    assert moves[0][1] == tmp_path / "Uni" / "CSCI 1301" / "Labs" / "fire-report.txt"

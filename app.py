@@ -96,11 +96,12 @@ class App:
         except Exception:
             self.ui(self.no_ollama)
             return
-        if organize.MODEL in names or organize.MODEL + ":latest" in names:
+        missing = [m for m in (organize.MODEL, organize.EMBED_MODEL) if m not in names and m + ":latest" not in names]
+        if missing:
+            self.ui(self.offer_download, missing)
+        else:
             self.say("Ready. Pick your folders, then press Scan.")
             self.ui(self.busy, False)
-        else:
-            self.ui(self.offer_download)
 
     def no_ollama(self):
         self.status.set("Ollama is not running.")
@@ -108,20 +109,22 @@ class App:
                                "Open the Ollama download page? Install it, then restart Clean Folder."):
             webbrowser.open("https://ollama.com/download")
 
-    def offer_download(self):
-        if messagebox.askyesno("Download the AI model", f"Clean Folder needs the {organize.MODEL} model "
-                               "(about 3.3 GB, one time only). Download it now?"):
-            self.background(self.download_model)
+    def offer_download(self, missing):
+        size = "about 3.6 GB" if organize.MODEL in missing else "about 270 MB"
+        if messagebox.askyesno("Download the AI model", f"Clean Folder needs {' and '.join(missing)} "
+                               f"({size}, one time only). Download now?"):
+            self.background(lambda: self.download_model(missing))
         else:
-            self.status.set(f"Model missing. In a terminal run: ollama pull {organize.MODEL}")
+            self.status.set(f"Model missing. In a terminal run: ollama pull {missing[0]}")
 
-    def download_model(self):
+    def download_model(self, missing):
         import ollama
         try:
-            for part in ollama.pull(organize.MODEL, stream=True):
-                if part.total:
-                    self.ui(self.progress.configure, value=100 * (part.completed or 0) / part.total)
-                    self.say(f"Downloading AI model… {(part.completed or 0) >> 20} / {part.total >> 20} MB")
+            for model in missing:
+                for part in ollama.pull(model, stream=True):
+                    if part.total:
+                        self.ui(self.progress.configure, value=100 * (part.completed or 0) / part.total)
+                        self.say(f"Downloading {model}… {(part.completed or 0) >> 20} / {part.total >> 20} MB")
         except Exception as e:
             self.say(f"Download failed: {e}")
             return

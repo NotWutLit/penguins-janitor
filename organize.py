@@ -22,6 +22,9 @@ CSCI 1301 Intro to Computing and Programming | Java basics, loops, arrays, class
 ENGL 1101 English Composition I | essays, rhetoric, argument
 """
 MODEL = "gemma3:4b"  # use "gemma3:1b" on <8 GB RAM machines (text only, no screenshots)
+# small model that turns text into numbers, so a new file can be compared with files already sorted
+EMBED_MODEL = "nomic-embed-text"
+NEIGHBOURS, MIN_SIMILARITY = 3, 0.7  # trust the closest sorted files only if all 3 agree and look alike
 CATEGORIES = ["Syllabus", "Lectures", "Labs", "Assignments", "Exams", "Readings", "Notes", "Other"]
 CATEGORY_RULES = [  # first match wins; (?<![a-z]) stops "lab" matching "collaboration"
     ("Syllabus", "syllabus"),
@@ -212,6 +215,54 @@ def print_progress(i, n, path):
     print(f"[{i}/{n}] reading {path.name} ...", flush=True)
 
 
+def file_digest(path):
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def embed(path, text):
+    """Unit-length vector for the file's name and text, or None for files without text (photos, scans)."""
+    import ollama
+    if not text or not text.strip():
+        return None
+    v = ollama.embed(model=EMBED_MODEL, input=f"classification: {path.name}\n{text[:2000]}").embeddings[0]
+    norm = sum(x * x for x in v) ** 0.5
+    return [round(x / norm, 5) for x in v]  # rounded: keeps cache.json small
+
+
+def sorted_examples(dest, answers):
+    """(vector, course, category) for files already in <dest>/<course>/<category>/. Files the user sorted,
+    or moved to the right folder by hand, teach the program where similar files go."""
+    try:
+        import ollama
+        ollama.show(EMBED_MODEL)
+    except Exception:
+        return []  # embedding model not installed: the AI decides alone
+    examples = []
+    for p in dest.glob("*/*/*") if dest.is_dir() else []:
+        if not p.is_file() or p.suffix.lower() not in SUPPORTED_EXT - IMAGE_EXT or p.parent.parent.name == "Unsorted":
+            continue  # Unsorted files carry no course to learn from
+        try:
+            key = f"emb-{EMBED_MODEL}-{file_digest(p)}"
+            if key not in answers:
+                answers[key] = embed(p, extract(p)[0])
+        except Exception:
+            continue  # unreadable example: just don't learn from it
+        if answers[key]:
+            examples.append((answers[key], p.parent.parent.name, p.parent.name))
+    return examples
+
+
+def nearest_course(vec, examples):
+    """(course, category) if the closest sorted files all agree and are similar enough, else None."""
+    from collections import Counter
+    top = sorted(((sum(a * b for a, b in zip(vec, v)), c, cat) for v, c, cat in examples), reverse=True)[:NEIGHBOURS]
+    if len(top) < NEIGHBOURS or len({c for _, c, _ in top}) > 1 or top[0][0] < MIN_SIMILARITY:
+        return None
+    return top[0][1], Counter(cat for *_, cat in top).most_common(1)[0][0]
+
+
 def read_cache(cache):
     try:
         return json.loads(cache.read_text(encoding="utf-8")) if cache else {}
@@ -232,8 +283,7 @@ def plan(source, dest, courses, model, progress=print_progress, cache=CACHE_FILE
             skipped.append((p, "looks like a password or key file, not read"))
             continue
         try:
-            with open(p, "rb") as f:
-                digest = hashlib.file_digest(f, "sha256").hexdigest()
+            digest = file_digest(p)
         except OSError as e:
             skipped.append((p, f"error: {e}"))
             continue
@@ -244,18 +294,27 @@ def plan(source, dest, courses, model, progress=print_progress, cache=CACHE_FILE
         jobs.append((p, digest))
 
     answers = read_cache(cache)
+    examples = sorted_examples(dest, answers)
     context = hashlib.sha256("\n".join([CACHE_VERSION, model, *courses]).encode()).hexdigest()[:12]
     done = 0
 
     def work(job):
         nonlocal done
         p, digest = job
-        key = f"{digest}-{context}"
+        key, ekey = f"{digest}-{context}", f"emb-{EMBED_MODEL}-{digest}"
         try:
-            if key not in answers:
+            if key not in answers or (examples and ekey not in answers):
                 text, image = extract(p)
-                answers[key] = classify(p, text, image, courses, model)
-            return answers[key]
+                if key not in answers:
+                    answers[key] = classify(p, text, image, courses, model)
+                if examples and ekey not in answers:
+                    answers[ekey] = embed(p, text)
+            info = dict(answers[key])  # copy: the cached AI answer stays as the AI gave it
+            hit = examples and answers.get(ekey) and nearest_course(answers[ekey], examples)
+            if hit and hit[0] != info["course"]:
+                info["course"] = hit[0]
+                info["category"] = "Code" if p.suffix.lower() in CODE_EXT else filename_category(p.name) or hit[1]
+            return info
         except Exception as e:  # one bad file shouldn't kill the batch
             return e
         finally:

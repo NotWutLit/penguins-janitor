@@ -17,7 +17,7 @@ You always see the full list first and untick anything wrong. **Undo** puts ever
 1. Install **Ollama** from https://ollama.com/download. It runs the AI model.
 2. Download **CleanFolder.exe** from the [latest release](../../releases/latest) and put it in its own folder.
    Windows may warn that it's from an unknown publisher: click *More info → Run anyway*.
-3. Open it. The first time, it offers to download the AI model (about 3.3 GB, once).
+3. Open it. The first time, it offers to download the AI models (about 3.6 GB, once).
 4. Click **Edit my courses**, write one course per line, save:
    ```
    CSCI 1301 Intro to Programming | Java, loops, arrays
@@ -27,6 +27,16 @@ You always see the full list first and untick anything wrong. **Undo** puts ever
 5. Pick your messy folder and where sorted files should go, click **Scan**, check the list, click **Move ticked files**.
 
 Your course list, the undo history and the cache are saved next to `CleanFolder.exe`.
+
+## It learns from your sorted files
+
+Files already in your Uni folder (`<Uni>\<course>\<category>\`) are used as examples. When a new file
+closely matches 3 sorted files from the same course, it goes to that course even if the AI guessed otherwise.
+So the more you sort, the better it gets:
+
+- Moved a file to the wrong course? Drag it into the right course folder; next scans learn from that.
+- In testing with half the files already sorted, mistakes on the other half dropped from 17 to 11 in 135.
+- Photos and scanned PDFs have no text to compare, so for those the AI decides alone.
 
 ## What it handles
 
@@ -46,6 +56,7 @@ Your course list, the undo history and the cache are saved next to `CleanFolder.
 ```
 pip install -r requirements.txt
 ollama pull gemma3:4b
+ollama pull nomic-embed-text
 python app.py                                            # the window
 python organize.py "C:\Users\you\Downloads" --dest "D:\Uni"   # command line
 python organize.py --undo
