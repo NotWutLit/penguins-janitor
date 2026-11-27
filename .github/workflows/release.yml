@@ -1,4 +1,4 @@
-# Push a tag like v1.0.0 -> builds CleanFolder.exe on Windows and attaches it to a GitHub Release.
+# Push a tag like v1.0.0 -> builds PenguinsJanitor.exe on Windows and attaches it to a GitHub Release.
 name: release
 on:
   push:
@@ -15,8 +15,8 @@ jobs:
           python-version: "3.13"
       - run: pip install -r requirements.txt pyinstaller pytest
       - run: python -m pytest -q test_organize.py
-      - run: python -m PyInstaller --noconfirm --onefile --windowed --name CleanFolder app.py
+      - run: python -m PyInstaller --noconfirm --onefile --windowed --collect-data sv_ttk --icon penguin.ico --add-data "penguin.ico;." --name PenguinsJanitor app.py
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/CleanFolder.exe
+          files: dist/PenguinsJanitor.exe
           generate_release_notes: true
