@@ -1,0 +1,180 @@
+"""Rename and sort uni files into <dest>/<course>/<category>/<title>.<ext> using a local Ollama model."""
+import argparse
+import json
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).parent
+LOG = HERE / "moves.jsonl"
+COURSES_FILE = HERE / "courses.txt"
+MODEL = "gemma3:4b"  # use "gemma3:1b" on <8 GB RAM machines (text only, no screenshots)
+CATEGORIES = ["Lectures", "Tutorials", "Assignments", "Readings", "Notes", "Exams", "Code", "Other"]
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+TEXT_EXT = {".txt", ".md", ".py", ".java", ".c", ".cpp", ".h", ".js", ".ts", ".html", ".css",
+            ".ipynb", ".sql", ".r", ".m", ".csv", ".json", ".tex"}
+MAX_CHARS = 3000
+
+
+def extract(path):
+    """Return (text, image_bytes); both None if the file type is unsupported."""
+    ext = path.suffix.lower()
+    if ext in IMAGE_EXT:
+        return "", path.read_bytes()
+    if ext in TEXT_EXT:
+        return path.read_text(encoding="utf-8", errors="replace")[:MAX_CHARS], None
+    if ext == ".pdf":
+        import pymupdf
+        with pymupdf.open(path) as doc:
+            text = "".join(page.get_text() for page in doc.pages(0, min(2, doc.page_count)))
+            if text.strip():
+                return text[:MAX_CHARS], None
+            # scanned PDF: let the vision model read page 1
+            return "", doc[0].get_pixmap(dpi=100).tobytes("png")
+    return None, None
+
+
+def classify(path, text, image, courses, model):
+    import ollama
+    course_enum = courses + ["Unsorted"]
+    schema = {
+        "type": "object",
+        "properties": {
+            "course": {"type": "string", "enum": course_enum},
+            "category": {"type": "string", "enum": CATEGORIES},
+            "title": {"type": "string"},
+        },
+        "required": ["course", "category", "title"],
+    }
+    prompt = (
+        "You organise a university student's files. Pick the course this file belongs to "
+        f"from: {course_enum} (use Unsorted if unsure), a category from {CATEGORIES}, and a short "
+        "descriptive title (3-8 words, e.g. 'week 3 linked lists lecture'). Do not include the "
+        f"course code or file extension in the title.\nOriginal filename: {path.name}\n"
+        + (f"Content:\n{text}" if text else "The file content is the attached image.")
+    )
+    msg = {"role": "user", "content": prompt}
+    if image:
+        msg["images"] = [image]
+    resp = ollama.chat(model=model, messages=[msg], format=schema, options={"temperature": 0})
+    return json.loads(resp.message.content)
+
+
+def safe_name(s, limit=60):
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", s).strip().lower()
+    s = re.sub(r"\s+", "-", s).strip(".-")[:limit].rstrip(".-")
+    return s or "untitled"
+
+
+def unique(target, taken):
+    """Add -2, -3... until the path neither exists nor is already planned this run."""
+    candidate, n = target, 2
+    while candidate.exists() or candidate in taken:
+        candidate = target.with_name(f"{target.stem}-{n}{target.suffix}")
+        n += 1
+    return candidate
+
+
+def plan(source, dest, courses, model):
+    moves, skipped, taken = [], [], set()
+    files = [p for p in sorted(source.rglob("*")) if p.is_file()
+             and not p.is_relative_to(dest) and not p.name.startswith(".")]
+    for i, p in enumerate(files, 1):
+        try:
+            text, image = extract(p)
+            if text is None:
+                skipped.append((p, "unsupported type"))
+                continue
+            print(f"[{i}/{len(files)}] reading {p.name} ...", flush=True)
+            info = classify(p, text, image, courses, model)
+        except Exception as e:  # one bad file shouldn't kill the batch
+            skipped.append((p, f"error: {e}"))
+            continue
+        course = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", info["course"]).strip(" .") or "Unsorted"
+        target = dest / course / info["category"] / (safe_name(info["title"]) + p.suffix.lower())
+        target = unique(target, taken)
+        taken.add(target)
+        moves.append((p, target))
+    return moves, skipped
+
+
+def apply(moves, log=LOG):
+    run = str(time.time())
+    with open(log, "a", encoding="utf-8") as f:
+        for src, dst in moves:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(src, dst)
+            f.write(json.dumps({"run": run, "src": str(src), "dst": str(dst)}) + "\n")
+            f.flush()  # log each move as it happens so a crash mid-run is still undoable
+
+
+def undo(log=LOG):
+    if not log.exists():
+        print("Nothing to undo.")
+        return
+    entries = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if not entries:
+        print("Nothing to undo.")
+        return
+    last = entries[-1]["run"]
+    for e in reversed([e for e in entries if e["run"] == last]):
+        src, dst = Path(e["src"]), Path(e["dst"])
+        if src.exists():
+            print(f"skip (original path occupied): {src}")
+            continue
+        if not dst.exists():
+            print(f"skip (file no longer at {dst})")
+            continue
+        src.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(dst, src)
+        try:
+            dst.parent.rmdir()  # tidy empty category folder; fails harmlessly if not empty
+            dst.parent.parent.rmdir()
+        except OSError:
+            pass
+    log.write_text("".join(json.dumps(e) + "\n" for e in entries if e["run"] != last), encoding="utf-8")
+    print("Undone.")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("source", nargs="?", type=Path, help="folder with messy files")
+    ap.add_argument("--dest", type=Path, help="organised root folder, e.g. D:\\Uni")
+    ap.add_argument("--undo", action="store_true", help="reverse the last applied run")
+    ap.add_argument("--model", default=MODEL)
+    a = ap.parse_args()
+
+    if a.undo:
+        return undo()
+    if not a.source or not a.dest:
+        ap.error("source and --dest are required (or use --undo)")
+    if not a.source.is_dir():
+        ap.error(f"not a folder: {a.source}")
+    courses = [l.strip() for l in COURSES_FILE.read_text(encoding="utf-8").splitlines()
+               if l.strip() and not l.startswith("#")] if COURSES_FILE.exists() else []
+    if not courses:
+        print(f"Warning: no courses in {COURSES_FILE}; everything will go to Unsorted.")
+
+    moves, skipped = plan(a.source.resolve(), a.dest.resolve(), courses, a.model)
+    for p, why in skipped:
+        print(f"  SKIP {p}  ({why})")
+    if not moves:
+        print("Nothing to move.")
+        return
+    print()
+    for src, dst in moves:
+        print(f"  {src}\n    -> {dst}")
+    choice = input(f"\n{len(moves)} files. [a]pply all / [s]tep through / [q]uit: ").strip().lower()
+    if choice == "s":
+        moves = [m for m in moves if input(f"{m[0].name} -> {m[1]} ? [y/N] ").strip().lower() == "y"]
+    elif choice != "a":
+        print("Nothing changed.")
+        return
+    apply(moves)
+    print(f"Moved {len(moves)} files. Run with --undo to reverse.")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
