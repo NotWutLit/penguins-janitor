@@ -161,3 +161,7 @@ git tag v1.0.0 && git push origin v1.0.0
 - [Local-File-Organizer](https://github.com/QiuYannnn/Local-File-Organizer) (MIT): spreadsheet support, short names.
 - [ai-renamer](https://github.com/ozgrozer/ai-renamer) (GPL-3.0): read for comparison only; no code used.
 - [Sun Valley ttk theme](https://github.com/rdbende/Sun-Valley-ttk-theme) (MIT) for the Windows 11 look.
+
+### License
+
+MIT, see [LICENSE](LICENSE). The password/key filename rules ported from tidybot stay under its Apache-2.0 license.
