@@ -2,3 +2,6 @@ moves.jsonl
 __pycache__/
 .pytest_cache/
 test/
+build/
+dist/
+*.spec

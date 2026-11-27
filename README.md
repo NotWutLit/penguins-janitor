@@ -1,16 +1,59 @@
-# Clean Folder — local-AI uni file organizer
+# Clean Folder — sort your uni files with a local AI
 
-Reads each file with a local AI model (nothing leaves your computer) and moves it to
-`<dest>\<course>\<category>\<clean-name>.<ext>`, e.g. `Lab02.pdf` →
-`CSCI 1301 ...\Labs\lab-02-computing-taxes-and-pay.pdf`. Photos and admin files go to `Personal\`.
+Point it at a messy folder (Downloads, Desktop…) and it reads each file with an AI model that runs
+**on your own computer** (nothing is uploaded), then moves it to
+`<your Uni folder>\<course>\<category>\<clean-name>`:
 
-1. Install [Ollama](https://ollama.com/download), then run `ollama pull gemma3:4b` (use `gemma3:1b` + `--model gemma3:1b` on low-RAM laptops; it can't read screenshots).
-2. `pip install -r requirements.txt`
-3. Put your courses in `courses.txt`: `<code> <name> | <topics>`, one per line. The topics help the model tell similar courses apart.
-4. `python organize.py "C:\Users\you\Downloads" --dest "D:\Uni"`, check the preview, then `a` to apply all or `s` to approve file by file.
-5. Changed your mind? `python organize.py --undo` reverses the last run.
+```
+Downloads\Lab02.pdf          ->  CSCI 1301 Intro to Programming\Labs\lab-02-computing-taxes-and-pay.pdf
+Downloads\asdf.pdf           ->  CSCI 2610 Discrete Mathematics\Lectures\section-1.3-propositional-equivalences.pdf
+Downloads\IMG_2034.jpg       ->  Personal\Photos\danang-skyline-at-sunset.jpg
+```
 
-Reads PDFs (including scanned ones), images, Word/PowerPoint and code/text files. Code projects
-(folders with `.project`, `.git`, `package.json`…) and hidden folders are left untouched.
-Expect roughly 1 s per file with a GPU, 5–20 s on CPU only. The model gets roughly 9 in 10 files right,
-so always read the preview.
+You always see the full list first and untick anything wrong. **Undo** puts everything back.
+
+## Install (Windows)
+
+1. Install **Ollama** from https://ollama.com/download. It runs the AI model.
+2. Download **CleanFolder.exe** from the [latest release](../../releases/latest) and put it in its own folder.
+   Windows may warn that it's from an unknown publisher: click *More info → Run anyway*.
+3. Open it. The first time, it offers to download the AI model (about 3.3 GB, once).
+4. Click **Edit my courses**, write one course per line, save:
+   ```
+   CSCI 1301 Intro to Programming | Java, loops, arrays
+   ENGL 1101 English Composition I | essays, rhetoric
+   ```
+   The words after `|` help the AI tell similar courses apart.
+5. Pick your messy folder and where sorted files should go, click **Scan**, check the list, click **Move ticked files**.
+
+Your course list and the undo history are saved next to `CleanFolder.exe`.
+
+## What it handles
+
+- PDFs (including scanned ones), screenshots/photos, Word and PowerPoint files, code and text files.
+- Code projects (folders with `.project`, `.git`, `package.json`…) and hidden folders are left untouched.
+- Other file types (zip, exe, Excel…) are left where they are.
+- Speed: about 1 second per file with an NVIDIA/AMD graphics card, 5–20 seconds on a laptop without one.
+- Accuracy: around 9 in 10 files land in the right place, so always look over the list before moving.
+
+## Run from source / command line
+
+```
+pip install -r requirements.txt
+ollama pull gemma3:4b
+python app.py                                            # the window
+python organize.py "C:\Users\you\Downloads" --dest "D:\Uni"   # command line
+python organize.py --undo
+python -m pytest test_organize.py                        # tests, no AI needed
+python eval_organize.py                                  # accuracy check with the real model
+```
+
+On a low-RAM laptop (under 8 GB) use the smaller model: `ollama pull gemma3:1b`, then
+`python organize.py ... --model gemma3:1b`. It can't read screenshots or scanned PDFs.
+
+## Making a release
+
+Push a version tag; GitHub builds `CleanFolder.exe` and publishes it:
+```
+git tag v1.0.0 && git push origin v1.0.0
+```
